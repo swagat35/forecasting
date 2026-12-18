@@ -1,0 +1,4 @@
+>>> SCRIPT STARTED
+>>> __name__ is: __main__
+>>> ENTERED MAIN BLOCK
+>>> LOADING PARQUET

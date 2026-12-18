@@ -1,0 +1,15 @@
+market: "IEX DAM"
+region: "India"
+timezone: "Asia/Kolkata"
+price_unit: "INR/MWh"
+granularity: "15min"
+forecast:
+  next_interval:
+    horizon_steps: 1
+  day_ahead:
+    blocks_per_day: 96
+    information_cutoff: "12:00"
+data:
+  raw_dir: "data/raw"
+  interim_dir: "data/interim"
+  processed_dir: "data/processed"

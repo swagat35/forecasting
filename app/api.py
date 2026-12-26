@@ -106,11 +106,19 @@ def forecast_day(date: Optional[str] = Query(default=None, description="YYYY-MM-
             "yesterday_price": T._r(row["p_1d"], 1),
             "yesterday_at_ceiling": at_ceiling,
             "predicted_price": T._r(row["pred_price"], 1),
+            "delta_vs_yesterday": T._r(row["pred_price"] - row["p_1d"], 1),
             "price_interval_low": T._r(row["price_interval_low"], 1),
             "price_interval_high": T._r(row["price_interval_high"], 1),
             "actual_price": T._r(actual_val, 1),
             "cap_probability": T._r(row["p_cap"], 3),
             "rise_probability": None if at_ceiling else T._r(row["p_rise"], 3),
+            "prior_day_auction": {
+                "mcp": T._r(row["prior_day_mcp"], 1),
+                "purchase_bid_mw": T._r(row["prior_day_purchase_bid_mw"], 1),
+                "sell_bid_mw": T._r(row["prior_day_sell_bid_mw"], 1),
+                "mcv_mw": T._r(row["prior_day_mcv_mw"], 1),
+                "scheduled_volume_mw": T._r(row["prior_day_scheduled_volume_mw"], 1),
+            },
         })
 
     return {

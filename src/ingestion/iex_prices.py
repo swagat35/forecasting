@@ -75,6 +75,12 @@ def load_raw_prices(path_or_glob: str) -> pd.DataFrame:
             "purchase_bid_mw": pd.to_numeric(raw["Purchase Bid (MW)"], errors="coerce"),
             "sell_bid_mw": pd.to_numeric(raw["Sell Bid (MW)"], errors="coerce"),
             "mcv_mw": pd.to_numeric(raw["MCV (MW)"], errors="coerce"),
+            "final_scheduled_volume_mw": pd.to_numeric(
+                raw["Final Scheduled Volume (MW)"]
+                if "Final Scheduled Volume (MW)" in raw.columns
+                else pd.Series(index=raw.index, dtype="float64"),
+                errors="coerce",
+            ),
         }))
 
     df = pd.concat(frames, ignore_index=True)

@@ -139,6 +139,7 @@ def _day(date):
         raise ValueError(f"Supported dates: {st['first_day']:%Y-%m-%d} to {st['next_day']:%Y-%m-%d} "
                          f"(the data ends {st['data_end']:%Y-%m-%d}; only the next day can be forecast).")
     day = st["frame"][st["frame"]["date"] == target].copy()
+    day = _attach_prior_day_auction(day, st["frame"], target)
     ref = day["p_1d"].values
     day["pred_price"] = np.minimum(ref + st["reg"].predict(day[F_VOL]), PRICE_CAP)
     day["p_cap"] = st["cap"].predict(day[F_CAP])
@@ -157,6 +158,31 @@ def _day(date):
             )
     day.attrs["uncertainty"] = uncertainty
     return st, target, day
+
+
+def _attach_prior_day_auction(
+    day: pd.DataFrame,
+    frame: pd.DataFrame,
+    target: pd.Timestamp,
+) -> pd.DataFrame:
+    source_columns = {
+        "prior_day_mcp": "price",
+        "prior_day_purchase_bid_mw": "purchase_bid_mw",
+        "prior_day_sell_bid_mw": "sell_bid_mw",
+        "prior_day_mcv_mw": "mcv_mw",
+        "prior_day_scheduled_volume_mw": "final_scheduled_volume_mw",
+    }
+    out = day.copy()
+    prior_date = pd.Timestamp(target).normalize() - pd.Timedelta(days=1)
+    prior_rows = frame.loc[frame["date"] == prior_date]
+
+    for output_column, source_column in source_columns.items():
+        if source_column not in prior_rows.columns or prior_rows.empty:
+            out[output_column] = np.nan
+            continue
+        by_block = prior_rows.set_index("block_of_day")[source_column]
+        out[output_column] = out["block_of_day"].map(by_block)
+    return out
 
 
 def _price_error_history(st: dict) -> pd.DataFrame:
@@ -231,10 +257,15 @@ def get_day_forecast(date: str = None) -> dict:
         b0 = int(g["block_of_day"].min())
         y_mean, p_mean = g["p_1d"].mean(), g["pred_price"].mean()
         cap_mean = g["p_cap"].mean()
+        is_high_cap = bool(cap_mean > 0.85)
         windows.append({
             "window": f"{_label(b0)}-{_label(b0 + 12) if b0 + 12 < BPD else '24:00'}",
             "yesterday_mean_price": _r(y_mean, 0),
             "predicted_mean_price": _r(p_mean, 0),
+            "display_price": PRICE_CAP if is_high_cap else _r(p_mean, 0),
+            "is_high_cap_regime": is_high_cap,
+            "expected_downside_rs": _r(PRICE_CAP - p_mean, 0) if is_high_cap else None,
+            "expected_downside_pct": _r((p_mean / PRICE_CAP - 1) * 100, 1) if is_high_cap else None,
             "change_vs_yesterday_pct": _r((p_mean / y_mean - 1) * 100),
             "cap_risk_mean": _r(cap_mean, 2),
             "cap_risk_pct": _r(cap_mean * 100, 0),
@@ -264,6 +295,21 @@ def get_day_forecast(date: str = None) -> dict:
         "lowest_price_window": by_price[-1]["window"],
     }
     hi, lo = day.loc[day["pred_price"].idxmax()], day.loc[day["pred_price"].idxmin()]
+    r0 = day.iloc[0]
+    day_type = "Holiday" if bool(r0["is_holiday"]) else ("Weekend" if bool(r0["is_weekend"]) else "Weekday")
+    morning_peak = float(day[(day["block_of_day"] >= 24) & (day["block_of_day"] < 36)]["pred_price"].mean())
+    solar_noon = float(day[(day["block_of_day"] >= 44) & (day["block_of_day"] < 60)]["pred_price"].mean())
+    solar_drop_rs = solar_noon - morning_peak
+    solar_drop_pct = (solar_noon / morning_peak - 1) * 100 if morning_peak > 0 else 0.0
+    fundamental_strip = {
+        "day_type": f"{target.day_name()} ({day_type})",
+        "solar_noon_mean_rs": _r(solar_noon, 0),
+        "solar_noon_drop_rs": _r(solar_drop_rs, 0),
+        "solar_noon_drop_pct": _r(solar_drop_pct, 1),
+        "peak_delta_vs_yest_rs": _r(float(day["pred_price"].max() - day["p_1d"].max()), 0),
+        "prior_day_bid_ratio": _r(r0["y_ratio_mean"], 2),
+        "prior_day_unmet_pct": _r(float(r0["y_unmet_mean"]) * 100, 1) if pd.notna(r0["y_unmet_mean"]) else None,
+    }
     return {
         "forecast_day": f"{target:%Y-%m-%d}",
         "data_end": str(st["data_end"]),
@@ -277,6 +323,7 @@ def get_day_forecast(date: str = None) -> dict:
                                         "cap_risk": _r(hi["p_cap"], 2), "cap_risk_pct": _r(hi["p_cap"] * 100, 0)},
             "lowest_predicted_block": {"time": _label(int(lo["block_of_day"])), "price": _r(lo["pred_price"], 0)},
         },
+        "fundamental_strip": fundamental_strip,
         "window_highlights": window_highlights,
         "windows": windows,
         "uncertainty": day.attrs["uncertainty"],

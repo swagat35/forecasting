@@ -6,7 +6,10 @@ from scripts.run_ingestion import (
     _find_conflicting_price_duplicates,
     validate_price_frame,
 )
-from src.agent.dayahead_tools import _rolling_error_intervals
+from src.agent.dayahead_tools import (
+    _attach_prior_day_auction,
+    _rolling_error_intervals,
+)
 from src.features.build_features import add_targets
 from src.utils.project_config import load_project_config
 
@@ -82,6 +85,41 @@ class ProjectContractTests(unittest.TestCase):
 
         self.assertEqual(intervals, {})
         self.assertFalse(metadata["available"])
+
+    def test_prior_auction_join_uses_only_the_matching_block_from_d_minus_one(self):
+        target = pd.Timestamp("2026-12-19")
+        prior = target - pd.Timedelta(days=1)
+        frame = pd.DataFrame({
+            "date": [prior, prior, target, target],
+            "block_of_day": [0, 52, 0, 52],
+            "price": [1000.0, 10000.0, 9000.0, 8000.0],
+            "purchase_bid_mw": [1100.0, 2200.0, 9900.0, 8800.0],
+            "sell_bid_mw": [1200.0, 2300.0, 9901.0, 8801.0],
+            "mcv_mw": [900.0, 1800.0, 7000.0, 6000.0],
+            "final_scheduled_volume_mw": [890.0, 1750.0, 6900.0, 5900.0],
+        })
+        target_rows = frame[frame["date"] == target].copy()
+
+        joined = _attach_prior_day_auction(target_rows, frame, target)
+
+        self.assertEqual(joined["prior_day_mcp"].tolist(), [1000.0, 10000.0])
+        self.assertEqual(joined["prior_day_purchase_bid_mw"].tolist(), [1100.0, 2200.0])
+        self.assertEqual(joined["prior_day_sell_bid_mw"].tolist(), [1200.0, 2300.0])
+        self.assertEqual(joined["prior_day_mcv_mw"].tolist(), [900.0, 1800.0])
+        self.assertEqual(joined["prior_day_scheduled_volume_mw"].tolist(), [890.0, 1750.0])
+
+    def test_prior_auction_fields_are_null_when_missing_in_source(self):
+        target = pd.Timestamp("2026-12-19")
+        frame = pd.DataFrame({
+            "date": [target - pd.Timedelta(days=1), target],
+            "block_of_day": [0, 0],
+            "price": [1000.0, 2000.0],
+        })
+
+        joined = _attach_prior_day_auction(frame[frame["date"] == target], frame, target)
+
+        self.assertTrue(pd.isna(joined["prior_day_purchase_bid_mw"].iloc[0]))
+        self.assertTrue(pd.isna(joined["prior_day_scheduled_volume_mw"].iloc[0]))
 
 
 if __name__ == "__main__":

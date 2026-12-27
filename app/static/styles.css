@@ -502,9 +502,12 @@ th.num {
 .chart-hover-tooltip {
   position: fixed;
   z-index: 20;
-  width: min(392px, calc(100vw - 24px));
+  width: min(520px, calc(100vw - 24px));
   max-height: calc(100vh - 16px);
   overflow-y: visible;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  column-gap: 12px;
   padding: 5px 10px;
   color: #172436;
   background: #ffffff;
@@ -517,6 +520,7 @@ th.num {
 }
 
 .chart-hover-header {
+  grid-column: 1 / -1;
   display: flex;
   justify-content: space-between;
   align-items: baseline;
@@ -544,8 +548,10 @@ th.num {
 }
 
 .chart-hover-section + .chart-hover-section {
-  margin-top: 3px;
-  border-top: 1px solid #e2e8f0;
+  margin-top: 0;
+  padding-left: 10px;
+  border-top: none;
+  border-left: 1px solid #e2e8f0;
 }
 
 .chart-hover-section h4 {
@@ -559,10 +565,14 @@ th.num {
 
 .chart-hover-row {
   display: grid;
-  grid-template-columns: minmax(100px, 1fr) minmax(0, 1.4fr);
-  gap: 8px;
+  grid-template-columns: minmax(70px, 0.8fr) minmax(0, 1.3fr);
+  gap: 6px;
   align-items: start;
   padding: 1px 0;
+}
+
+.chart-mean-note {
+  margin-top: 5px;
 }
 
 .skill-metrics {
@@ -838,6 +848,22 @@ tr:hover td {
   .waterfall-row {
     grid-template-columns: 1fr 1fr;
     gap: 6px;
+  }
+
+  .chart-hover-tooltip {
+    width: min(360px, calc(100vw - 24px));
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .chart-hover-header {
+    grid-column: 1;
+  }
+
+  .chart-hover-section + .chart-hover-section {
+    margin-top: 3px;
+    padding-left: 0;
+    border-top: 1px solid #e2e8f0;
+    border-left: none;
   }
 }
 

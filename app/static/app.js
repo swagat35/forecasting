@@ -319,7 +319,7 @@ function PriceChart({ blocks, priceCeiling, selectedTime, targetDate, onSelectTi
   const congestionNote = volumeDifference != null && volumeDifference > 0.05
     ? `−${volumeDifference.toLocaleString("en-IN", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} MW curtailed`
     : volumeDifference != null && Math.abs(volumeDifference) <= 0.05
-      ? "No split"
+      ? "No curtailment"
       : volumeDifference != null
         ? `Scheduled exceeds MCV by ${Math.abs(volumeDifference).toLocaleString("en-IN", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} MW`
         : "—";
@@ -329,7 +329,7 @@ function PriceChart({ blocks, priceCeiling, selectedTime, targetDate, onSelectTi
       <div className="chart-header">
         <h3 className="chart-title">96-Block Day-Ahead Price Curve (₹/MWh)</h3>
         <div className="legend">
-          <span className="legend-item"><span className="swatch" style={{ background: "#0f4c81" }} />Predicted MCP</span>
+          <span className="legend-item"><span className="swatch" style={{ background: "#0f4c81" }} />Expected MCP</span>
           {hasIntervals && <span className="legend-item"><span className="swatch" style={{ background: "rgba(13, 74, 122, 0.25)", height: "8px" }} />80% empirical interval</span>}
           <span className="legend-item"><span className="swatch" style={{ background: "#64748b" }} />Yesterday</span>
           {hasActual && <span className="legend-item"><span className="swatch" style={{ background: "#0d4a7a" }} />Actual (Replay)</span>}
@@ -409,6 +409,9 @@ function PriceChart({ blocks, priceCeiling, selectedTime, targetDate, onSelectTi
           )}
         </svg>
       </div>
+      <div className="hint chart-mean-note">
+        The curve shows the expected mean price. When cap risk is high, the most likely price can be ₹{fmtRs(priceCeiling)} even if the mean is lower.
+      </div>
       {activeBlock && tooltipPosition && (
         <div
           ref={tooltipRef}
@@ -427,7 +430,15 @@ function PriceChart({ blocks, priceCeiling, selectedTime, targetDate, onSelectTi
           <section className="chart-hover-section">
             <h4>Forecast (D)</h4>
             <div className="chart-hover-row">
-              <span>Predicted MCP</span><strong>{fmtPricePerMwh(activeBlock.predicted_price)}</strong>
+              <span>Likely outcome</span>
+              <strong>
+                {activeBlock.cap_probability >= 0.7
+                  ? `Likely at ${fmtRs(priceCeiling)} (${(activeBlock.cap_probability * 100).toFixed(0)}%)`
+                  : fmtPricePerMwh(activeBlock.predicted_price)}
+                {activeBlock.cap_probability >= 0.7 && (
+                  <small>Expected mean: <span className="num">{fmtPricePerMwh(activeBlock.predicted_price)}</span></small>
+                )}
+              </strong>
             </div>
             <div className="chart-hover-row">
               <span>80% Interval</span>
@@ -669,7 +680,7 @@ function App() {
     ])
       .then(([m, rel]) => {
         setMeta(m);
-        setSelectedDate(m.next_day);
+        setSelectedDate(m.data_end.slice(0, 10));
         setReliability(rel);
       })
       .catch((e) => setError(`Failed to load metadata: ${e.message}`));
@@ -764,7 +775,7 @@ function App() {
               type="date"
               value={selectedDate}
               min={meta?.first_day || ""}
-              max={meta?.next_day || ""}
+              max={meta?.data_end?.slice(0, 10) || ""}
               onChange={(e) => setSelectedDate(e.target.value)}
             />
           </div>
@@ -772,9 +783,9 @@ function App() {
             <button
               className="btn btn-secondary"
               type="button"
-              onClick={() => setSelectedDate(meta.next_day)}
+              onClick={() => setSelectedDate(meta.data_end.slice(0, 10))}
             >
-              Next Forecast Day ({meta.next_day})
+              Latest Available Day ({meta.data_end.slice(0, 10)})
             </button>
           )}
         </div>
@@ -840,7 +851,7 @@ function App() {
             </div>
           </div>
           <div className="status-badge">
-            {dayData?.is_replay_of_past_day ? "REPLAY MODE" : "LIVE FORECAST"}
+            {dayData?.is_replay_of_past_day ? "REPLAY — ACTUALS SHOWN" : "MODEL FORECAST — NO ACTUALS"}
           </div>
         </div>
 
@@ -872,7 +883,7 @@ function App() {
                     : `${fmtPct(maeChangeVsPersistence)} MAE`}
                 </span>
               </strong>
-              <span className="hint">vs. same-block-yesterday baseline</span>
+              <span className="hint">vs. same-block-yesterday baseline · lower error is better</span>
             </div>
           </div>
         )}
@@ -893,10 +904,17 @@ function App() {
               <div className="kpi-sub">Ceiling: <span className="num">{fmtRs(dayData.price_ceiling)}</span>/MWh</div>
             </div>
             <div className="card kpi-card">
-              <div className="kpi-label">Expected Peak Block</div>
-              <div className="kpi-value">E[P] {fmtRs(summary.highest_predicted_block.price)}</div>
-              <div className="kpi-sub num">
-                {summary.highest_predicted_block.time} · {(summary.highest_predicted_block.cap_risk * 100).toFixed(0)}% cap risk (mean under cap shrinkage)
+              <div className="kpi-label">Peak Block Outlook</div>
+              <div className="kpi-value">
+                {summary.highest_predicted_block.cap_risk >= 0.7
+                  ? `Likely at ${fmtRs(dayData.price_ceiling)} (${(summary.highest_predicted_block.cap_risk * 100).toFixed(0)}%)`
+                  : `Expected ${fmtRs(summary.highest_predicted_block.price)}`}
+              </div>
+              <div className="kpi-sub">
+                <span className="num">{summary.highest_predicted_block.time}</span>
+                {summary.highest_predicted_block.cap_risk >= 0.7 && (
+                  <span className="hint">Expected mean: <span className="num">{fmtPricePerMwh(summary.highest_predicted_block.price)}</span></span>
+                )}
               </div>
             </div>
             <div className="card kpi-card">
@@ -906,10 +924,10 @@ function App() {
             </div>
             {contextData && (
               <div className="card kpi-card">
-                <div className="kpi-label">Prior-Day Bid Ratio</div>
-                <div className="kpi-value">{contextData.yesterday_avg_buy_to_sell_bid_ratio}x</div>
+                <div className="kpi-label">Prior-Day Total Bid Ratio</div>
+                <div className="kpi-value">{contextData.yesterday_avg_buy_to_sell_bid_ratio == null ? "—" : `${contextData.yesterday_avg_buy_to_sell_bid_ratio.toFixed(2)}x`}</div>
                 <div className="kpi-sub num">
-                  Unmet: {(contextData.yesterday_avg_share_of_demand_unmet * 100).toFixed(1)}% | Cap share: {(contextData.yesterday_share_of_blocks_at_cap * 100).toFixed(1)}%
+                  Uncleared bids: {contextData.yesterday_avg_share_of_demand_unmet == null ? "—" : `${(contextData.yesterday_avg_share_of_demand_unmet * 100).toFixed(1)}%`} | Cap share: {(contextData.yesterday_share_of_blocks_at_cap * 100).toFixed(1)}%
                 </div>
               </div>
             )}
@@ -946,9 +964,14 @@ function App() {
               }}
             />
             <div className="hint uncertainty-note">
-              {dayData.uncertainty?.available
-                ? `The shaded band is an empirical 80% interval from ${dayData.uncertainty.calibration_days} prior out-of-sample days (Jul–Dec 2026) through ${dayData.uncertainty.calibrated_through}; it is not a guaranteed range.`
-                : "Empirical price interval unavailable: at least 30 prior out-of-sample calibration days are required."}
+              {dayData.uncertainty?.available ? (
+                <>
+                  Shaded band: empirical 80% interval from {dayData.uncertainty.calibration_days} prior out-of-sample days through <span className="num">{dayData.uncertainty.calibrated_through}</span>; not a guaranteed range.
+                  {dayData.uncertainty.measured_coverage_pct != null && (
+                    <> Measured coverage: <span className="num">{dayData.uncertainty.measured_coverage_pct}%</span> across <span className="num">{dayData.uncertainty.measured_coverage_blocks.toLocaleString("en-IN")}</span> out-of-sample blocks.</>
+                  )}
+                </>
+              ) : "Empirical price interval unavailable: at least 30 prior out-of-sample calibration days are required."}
             </div>
             <ProbabilityChart blocks={dayData.blocks} />
             {contextData && (

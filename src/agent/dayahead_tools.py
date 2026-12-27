@@ -200,10 +200,42 @@ def _price_error_history(st: dict) -> pd.DataFrame:
     history = pd.DataFrame({
         "date": pd.to_datetime(test["date"].values),
         "block": test["block_of_day"].astype(int).values,
+        "predicted_price": predicted,
+        "actual_price": test["target_price"].values,
         "error": test["target_price"].values - predicted,
     })
     _cache["price_error_history"] = history
     return history
+
+
+def _prior_interval_coverage(history: pd.DataFrame, target: pd.Timestamp) -> tuple[float | None, int]:
+    required = {"predicted_price", "actual_price"}
+    if not required.issubset(history.columns):
+        return None, 0
+
+    dates = pd.to_datetime(history["date"]).dt.normalize()
+    scored = 0
+    covered = 0
+    for score_date in sorted(d for d in dates.unique() if d < pd.Timestamp(target).normalize()):
+        prior = history.loc[dates < score_date]
+        if prior["date"].nunique() < MIN_INTERVAL_CALIBRATION_DAYS:
+            continue
+
+        global_bounds = np.quantile(prior["error"].to_numpy(), [0.1, 0.9])
+        for block, rows in history.loc[dates == score_date].groupby("block"):
+            block_errors = prior.loc[prior["block"] == block, "error"].to_numpy()
+            bounds = (
+                np.quantile(block_errors, [0.1, 0.9])
+                if len(block_errors) >= MIN_INTERVAL_CALIBRATION_DAYS
+                else global_bounds
+            )
+            for row in rows.itertuples():
+                low = row.predicted_price + bounds[0]
+                high = min(PRICE_CAP, row.predicted_price + bounds[1])
+                covered += int(low <= row.actual_price <= high)
+                scored += 1
+
+    return (_r(covered / scored * 100, 1) if scored else None), scored
 
 
 def _rolling_error_intervals(
@@ -216,6 +248,8 @@ def _rolling_error_intervals(
         return {}, {
             "available": False,
             "coverage_pct": 80,
+            "measured_coverage_pct": None,
+            "measured_coverage_blocks": 0,
             "calibration_days": calibration_days,
             "calibrated_through": None,
         }
@@ -231,9 +265,12 @@ def _rolling_error_intervals(
         )
         intervals[int(block)] = (float(bounds[0]), float(bounds[1]))
 
+    measured_coverage, measured_blocks = _prior_interval_coverage(history, target)
     return intervals, {
         "available": bool(intervals),
         "coverage_pct": 80,
+        "measured_coverage_pct": measured_coverage,
+        "measured_coverage_blocks": measured_blocks,
         "calibration_days": calibration_days,
         "calibrated_through": f"{prior['date'].max():%Y-%m-%d}",
     }
@@ -241,6 +278,23 @@ def _rolling_error_intervals(
 
 def _risk(p: float) -> str:
     return "high" if p >= 0.7 else ("medium" if p >= 0.3 else "low")
+
+
+def _prior_day_volume_summary(day: pd.DataFrame) -> dict:
+    columns = ("buy_1d", "sell_1d", "mcv_1d")
+    if len(day) != BPD or any(column not in day for column in columns):
+        return {"bid_ratio": None, "uncleared_share": None}
+
+    buy, sell, mcv = (pd.to_numeric(day[column], errors="coerce") for column in columns)
+    bid_ratio = None
+    if buy.notna().all() and sell.notna().all() and sell.sum() > 0:
+        bid_ratio = _r(buy.sum() / sell.sum(), 2)
+
+    uncleared_share = None
+    if buy.notna().all() and mcv.notna().all() and buy.sum() > 0:
+        uncleared_share = _r((buy.sum() - mcv.sum()) / buy.sum(), 2)
+
+    return {"bid_ratio": bid_ratio, "uncleared_share": uncleared_share}
 
 
 def _r(x, n=1):
@@ -301,14 +355,19 @@ def get_day_forecast(date: str = None) -> dict:
     solar_noon = float(day[(day["block_of_day"] >= 44) & (day["block_of_day"] < 60)]["pred_price"].mean())
     solar_drop_rs = solar_noon - morning_peak
     solar_drop_pct = (solar_noon / morning_peak - 1) * 100 if morning_peak > 0 else 0.0
+    prior_volume = _prior_day_volume_summary(day)
     fundamental_strip = {
         "day_type": f"{target.day_name()} ({day_type})",
         "solar_noon_mean_rs": _r(solar_noon, 0),
         "solar_noon_drop_rs": _r(solar_drop_rs, 0),
         "solar_noon_drop_pct": _r(solar_drop_pct, 1),
         "peak_delta_vs_yest_rs": _r(float(day["pred_price"].max() - day["p_1d"].max()), 0),
-        "prior_day_bid_ratio": _r(r0["y_ratio_mean"], 2),
-        "prior_day_unmet_pct": _r(float(r0["y_unmet_mean"]) * 100, 1) if pd.notna(r0["y_unmet_mean"]) else None,
+        "prior_day_bid_ratio": prior_volume["bid_ratio"],
+        "prior_day_unmet_pct": (
+            _r(prior_volume["uncleared_share"] * 100, 1)
+            if prior_volume["uncleared_share"] is not None
+            else None
+        ),
     }
     return {
         "forecast_day": f"{target:%Y-%m-%d}",
@@ -431,16 +490,17 @@ def get_market_context(date: str = None) -> dict:
     """Calendar of the target day plus what happened the day before (all known at bid time)."""
     st, target, day = _day(date)
     r = day.iloc[0]
+    prior_volume = _prior_day_volume_summary(day)
     return {
         "forecast_day": f"{target:%Y-%m-%d}", "weekday": target.day_name(),
         "is_weekend": bool(r["is_weekend"]), "is_holiday": bool(r["is_holiday"]), "month": int(r["month"]),
         "yesterday_mean_price": _r(r["y_mean"], 0),
         "yesterday_share_of_blocks_at_cap": _r(r["y_cap_share"], 2),
         "last_7_days_avg_share_at_cap": _r(r["w_cap_share_7d"], 2),
-        "yesterday_avg_buy_to_sell_bid_ratio": _r(r["y_ratio_mean"], 2),
-        "yesterday_avg_share_of_demand_unmet": _r(r["y_unmet_mean"], 2),
+        "yesterday_avg_buy_to_sell_bid_ratio": prior_volume["bid_ratio"],
+        "yesterday_avg_share_of_demand_unmet": prior_volume["uncleared_share"],
         "meaning": "buy_to_sell_ratio above 1 means buyers bid for more power than sellers offered; "
-                   "unmet share is the part of purchase bids that did not clear.",
+                   "uncleared share is total purchase bids minus MCV, divided by total purchase bids.",
     }
 
 

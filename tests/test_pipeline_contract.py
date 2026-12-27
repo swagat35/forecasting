@@ -8,6 +8,7 @@ from scripts.run_ingestion import (
 )
 from src.agent.dayahead_tools import (
     _attach_prior_day_auction,
+    _prior_day_volume_summary,
     _rolling_error_intervals,
 )
 from src.features.build_features import add_targets
@@ -51,7 +52,13 @@ class ProjectContractTests(unittest.TestCase):
     def test_intervals_use_only_prior_calibration_days(self):
         start = pd.Timestamp("2026-01-01")
         rows = [
-            {"date": start + pd.Timedelta(days=day), "block": block, "error": float(day)}
+            {
+                "date": start + pd.Timedelta(days=day),
+                "block": block,
+                "error": float(day),
+                "predicted_price": 5000.0,
+                "actual_price": 5000.0 + day,
+            }
             for day in range(40)
             for block in (0, 1)
         ]
@@ -68,8 +75,22 @@ class ProjectContractTests(unittest.TestCase):
 
         self.assertEqual(metadata["calibration_days"], 40)
         self.assertEqual(metadata["calibrated_through"], "2026-02-09")
+        self.assertEqual(metadata["measured_coverage_blocks"], 20)
+        self.assertIsNotNone(metadata["measured_coverage_pct"])
         self.assertLess(intervals[0][0], intervals[0][1])
         self.assertLess(intervals[0][1], 10000.0)
+
+    def test_prior_day_volume_summary_uses_aggregate_bid_totals(self):
+        day = pd.DataFrame({
+            "buy_1d": [1000.0] + [100.0] * 95,
+            "sell_1d": [10.0] + [100.0] * 95,
+            "mcv_1d": [100.0] + [90.0] * 95,
+        })
+
+        summary = _prior_day_volume_summary(day)
+
+        self.assertEqual(summary["bid_ratio"], 1.10)
+        self.assertEqual(summary["uncleared_share"], 0.18)
 
     def test_intervals_are_omitted_without_enough_calibration_history(self):
         history = pd.DataFrame({
